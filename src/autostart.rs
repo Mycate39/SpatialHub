@@ -48,13 +48,26 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     unsafe {
         let _ = RegCloseKey(key);
     }
-    if result == ERROR_SUCCESS || !enabled { Ok(()) } else { Err(format!("erreur registre {}", result.0)) }
+    if result == ERROR_SUCCESS || !enabled {
+        Ok(())
+    } else {
+        Err(tr!(format!("erreur registre {}", result.0), format!("registry error {}", result.0)))
+    }
 }
 
 /// Renvoie false si SpatialHub tourne déjà (et ramène alors sa fenêtre au premier plan).
-pub fn claim_single_instance() -> bool {
+/// `wait` : temps laissé à l'instance précédente pour se fermer (redémarrage après mise à jour).
+pub fn claim_single_instance(wait: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
     unsafe {
-        let handle = CreateMutexW(None, true, INSTANCE_MUTEX);
+        let mut handle = CreateMutexW(None, true, INSTANCE_MUTEX);
+        while handle.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS && start.elapsed() < wait {
+            if let Ok(h) = handle {
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            handle = CreateMutexW(None, true, INSTANCE_MUTEX);
+        }
         if handle.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("SpatialHub")) {
                 let _ = ShowWindow(hwnd, SW_SHOW);

@@ -17,9 +17,9 @@ impl Preset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Film => "Film",
-            Preset::Musique => "Musique",
-            Preset::Jeu => "Jeu",
+            Preset::Film => tr!("Film", "Movie"),
+            Preset::Musique => tr!("Musique", "Music"),
+            Preset::Jeu => tr!("Jeu", "Game"),
         }
     }
 }
@@ -137,6 +137,8 @@ pub struct Config {
     pub osd_presets: bool,
     /// Le volume de Windows (qui règle le câble) est recopié sur la vraie sortie.
     pub sync_volume: bool,
+    /// Recherche régulière d'une nouvelle version sur GitHub.
+    pub check_updates: bool,
     /// Raccourci global qui bascule Casque / Enceintes (pris en compte au redémarrage).
     pub hotkey: String,
 }
@@ -164,6 +166,7 @@ impl Default for Config {
             direct_only_in_game: true,
             osd_presets: true,
             sync_volume: true,
+            check_updates: true,
             hotkey: crate::hotkey::DEFAULT_HOTKEY.to_string(),
         }
     }

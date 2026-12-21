@@ -74,10 +74,10 @@ pub fn layout_name(layout: &[Speaker]) -> String {
     let has = |s: Speaker| layout.contains(&s);
     match layout.len() {
         1 => "Mono".into(),
-        2 => "Stéréo".into(),
+        2 => tr!("Stéréo", "Stereo").into(),
         6 if has(Speaker::Lfe) => "5.1".into(),
         8 if has(Speaker::Lfe) => "7.1".into(),
-        n => format!("{n} canaux"),
+        n => tr!(format!("{n} canaux"), format!("{n} channels")),
     }
 }
 

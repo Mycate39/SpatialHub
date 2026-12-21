@@ -4,7 +4,7 @@ SpatialHub : app Windows en Rust (usage perso) qui spatialise tout le son du PC.
 dans VB-Audio Virtual Cable (« CABLE Input », idéalement en 7.1) ; l'app capture ce câble en
 loopback WASAPI, applique un surround virtuel (HRTF + pièce) et joue le résultat sur la vraie
 sortie. Interface : icône de notification + petite fenêtre egui. L'utilisateur parle français :
-interface, commentaires, journaux et réponses en français.
+commentaires, journaux et réponses en français ; interface bilingue français/anglais (`tr!`).
 
 ## Commandes
 
@@ -80,9 +80,23 @@ $env:SPATIALHUB_DATA_DIR = "<dossier temporaire>"; .\target\release\spatialhub.e
   affiché quand le préréglage appliqué change (minuterie du fil, 400 ms).
 - `build.rs` écrit à la main un `.res` (icône multi-tailles tirée de `src/ui/icon.rs`) passé à
   l'éditeur de liens MSVC : pas de rc.exe ni de dépendance de compilation.
-- `src/config.rs` réglages TOML dans `%APPDATA%\SpatialHub` ; `autostart.rs` clé Run + instance unique.
+- `src/config.rs` réglages TOML dans `%APPDATA%\SpatialHub` ; `autostart.rs` clé Run + instance unique
+  (`--after-update` attend jusqu'à 20 s que l'ancienne instance se ferme).
+- `src/i18n.rs` langue de l'interface (français si Windows l'est, anglais sinon ; `SPATIALHUB_LANG`
+  l'impose) et macro `tr!("français", "English")`.
+- `src/update.rs` mises à jour : API GitHub `releases/latest` (WinInet), asset `spatialhub.exe`
+  vérifié (taille, `MZ`, SHA-256 du champ `digest`), exe en cours renommé en `.old.exe`, nouveau mis
+  en place puis relancé avec `--after-update` ; `diag_update` (ignoré) teste contre le vrai GitHub.
 
 ## Règles importantes
+
+- **Textes affichés** (fenêtre, menu, indicateur, messages d'état et d'erreur montrés à
+  l'utilisateur) : toujours bilingues avec `tr!`. Journaux et commentaires restent en français.
+- **Publier une version** (seulement à la demande) : monter `version` dans `Cargo.toml`, pousser,
+  compiler l'exe à part sans chemins personnels (`CARGO_ENCODED_RUSTFLAGS` avec
+  `--remap-path-prefix` du profil et du projet + `-Clink-arg=/PDBALTPATH:spatialhub.pdb`,
+  `--target-dir` hors du projet), vérifier qu'il ne contient pas le nom du profil, puis
+  `gh release create vX.Y.Z "<exe>#spatialhub.exe"` : l'asset doit s'appeler `spatialhub.exe`.
 
 - **Fil audio** (`Pipeline::render`, `Engine::process`) : pas d'allocation après le démarrage,
   pas de verrou bloquant (seulement `try_lock`), pas de journal.

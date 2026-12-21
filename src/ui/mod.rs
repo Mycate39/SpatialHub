@@ -107,13 +107,26 @@ fn quit(service: &ServiceSlot) -> ! {
     std::process::exit(0);
 }
 
+/// Après une mise à jour : lance la nouvelle version (qui attend notre fermeture) puis quitte.
+fn restart_updated(service: &ServiceSlot, exe: std::path::PathBuf, show_window: bool) -> ! {
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--after-update");
+    if show_window {
+        cmd.arg("--window");
+    }
+    if let Err(e) = cmd.spawn() {
+        log::error!("relance après mise à jour : {e}");
+    }
+    quit(service)
+}
+
 /// `screenshot` : enregistre une capture de la fenêtre puis quitte (vérification visuelle).
 pub fn run(service: AudioService, start_hidden: bool, screenshot: Option<std::path::PathBuf>) -> eframe::Result {
     let icon = egui::IconData { rgba: icon::rgba(64, true), width: 64, height: 64 };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SpatialHub")
-            .with_inner_size([400.0, if screenshot.is_some() { 900.0 } else { 640.0 }])
+            .with_inner_size([400.0, if screenshot.is_some() { 1350.0 } else { 640.0 }])
             .with_min_inner_size([360.0, 420.0])
             .with_icon(icon)
             .with_visible(!start_hidden),
@@ -144,6 +157,9 @@ pub struct SpatialApp {
     /// Fenêtre à cacher dès qu'eframe l'a affichée (après la première image).
     hide_at_start: bool,
     frames: u32,
+    updater: crate::update::Updater,
+    /// Vrai après un clic sur « Installer » : une erreur est alors affichée en évidence.
+    update_tried: bool,
 }
 
 impl SpatialApp {
@@ -197,7 +213,7 @@ impl SpatialApp {
                 match id {
                     tray::ID_OUT_HEADPHONES => set_kind(OutputMode::Casque),
                     tray::ID_OUT_SPEAKERS => set_kind(OutputMode::Enceintes),
-                    tray::ID_OPEN => window.show(),
+                    tray::ID_OPEN | tray::ID_UPDATE => window.show(),
                     tray::ID_TOGGLE => shared.update_config(|c| c.enabled = !c.enabled),
                     tray::ID_AUTO => shared.update_config(|c| c.auto_preset = true),
                     tray::ID_QUIT => quit(&service),
@@ -239,6 +255,8 @@ impl SpatialApp {
             screenshot: None,
             hide_at_start,
             frames: 0,
+            updater: Default::default(),
+            update_tried: false,
         }
     }
 }
@@ -274,8 +292,17 @@ impl eframe::App for SpatialApp {
         }
         let cfg = self.shared.config();
         let status = self.shared.status();
+        if self.screenshot.is_none() {
+            let c = ctx.clone();
+            self.updater.tick(cfg.check_updates, move || c.request_repaint());
+        }
+        let update = self.updater.state();
         if let Some(t) = self.tray.as_mut() {
             t.sync(&cfg, status.preset, status.output_kind);
+            t.set_update(match &update {
+                crate::update::State::Available(r) => Some(r.version.as_str()),
+                _ => None,
+            });
         }
         // Sauvegarde différée de la configuration.
         let generation = self.shared.config_generation();
@@ -304,6 +331,7 @@ impl eframe::App for SpatialApp {
         egui::Frame::central_panel(ui.style()).inner_margin(14.0).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 self.header(ui, &mut cfg, &status);
+                self.update_notice(ui);
                 self.notices(ui, &status);
                 card(ui, |ui| preset_section(ui, &mut cfg, &status));
                 card(ui, |ui| sliders_section(ui, &mut cfg, &status));
@@ -382,7 +410,7 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 }
 
 /// Rangée de boutons exclusifs. Renvoie l'index cliqué.
-fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: Option<usize>) -> Option<usize> {
+fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: Option<usize>, first_hint: &str) -> Option<usize> {
     let mut clicked = None;
     let n = labels.len() as f32;
     let spacing = ui.spacing().item_spacing.x;
@@ -395,7 +423,11 @@ fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: Option<usize>) -> Opt
             if on {
                 b = b.fill(ACCENT.gamma_multiply(0.85));
             }
-            if ui.add(b).clicked() {
+            let mut resp = ui.add(b);
+            if i == 0 && !first_hint.is_empty() {
+                resp = resp.on_hover_text(first_hint);
+            }
+            if resp.clicked() {
                 clicked = Some(i);
             }
         }
@@ -406,16 +438,19 @@ fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: Option<usize>) -> Opt
 fn state_line(status: &Status) -> (Color32, String) {
     match &status.state {
         EngineState::Running => {
-            let mut s = format!("En marche · {}", status.output_kind.label());
+            let mut s = tr!(
+                format!("En marche · {}", status.output_kind.label()),
+                format!("Running · {}", status.output_kind.label())
+            );
             if !status.input_desc.is_empty() {
                 s.push_str(&format!(" · {}", status.input_desc));
             }
             (ACCENT, s)
         }
-        EngineState::Starting => (WARN, "Démarrage…".into()),
-        EngineState::NoCable => (ERROR, "Câble virtuel introuvable".into()),
-        EngineState::NoOutput => (ERROR, "Aucune sortie audio".into()),
-        EngineState::Error(_) => (ERROR, "Erreur audio".into()),
+        EngineState::Starting => (WARN, tr!("Démarrage…", "Starting…").into()),
+        EngineState::NoCable => (ERROR, tr!("Câble virtuel introuvable", "Virtual cable not found").into()),
+        EngineState::NoOutput => (ERROR, tr!("Aucune sortie audio", "No audio output").into()),
+        EngineState::Error(_) => (ERROR, tr!("Erreur audio", "Audio error").into()),
     }
 }
 
@@ -432,10 +467,107 @@ impl SpatialApp {
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                toggle_switch(ui, &mut cfg.enabled).on_hover_text("Activer / désactiver le son spatial");
+                toggle_switch(ui, &mut cfg.enabled)
+                    .on_hover_text(tr!("Activer / désactiver le son spatial", "Turn spatial sound on / off"));
             });
         });
         ui.add_space(6.0);
+    }
+
+    fn install_update(&mut self, ctx: &egui::Context, rel: crate::update::Release) {
+        self.update_tried = true;
+        let c = ctx.clone();
+        let service = self.service.clone();
+        let visible = self.window.visible.clone();
+        self.updater.install(
+            rel,
+            move || c.request_repaint(),
+            move |exe| restart_updated(&service, exe, visible.load(Ordering::Relaxed)),
+        );
+    }
+
+    fn update_notice(&mut self, ui: &mut egui::Ui) {
+        use crate::update::State;
+        let state = self.updater.state();
+        let frame = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            egui::Frame::new()
+                .fill(ACCENT.gamma_multiply(0.16))
+                .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.6)))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    add(ui);
+                });
+            ui.add_space(4.0);
+        };
+        match state {
+            State::Available(rel) => {
+                let mut install = false;
+                frame(ui, &mut |ui| {
+                    ui.label(
+                        RichText::new(tr!(
+                            format!("Nouvelle version disponible : {}", rel.version),
+                            format!("New version available: {}", rel.version)
+                        ))
+                        .strong()
+                        .color(ACCENT),
+                    );
+                    ui.label(tr!(
+                        format!("Tu as la version {}.", crate::update::current_version()),
+                        format!("You have version {}.", crate::update::current_version())
+                    ));
+                    ui.horizontal(|ui| {
+                        install = ui.button(tr!("Installer et redémarrer", "Install and restart")).clicked();
+                        if ui.button(tr!("Nouveautés", "What's new")).clicked() {
+                            open_external(&rel.page, None);
+                        }
+                    });
+                });
+                if install {
+                    self.install_update(&ui.ctx().clone(), rel);
+                }
+            }
+            State::Downloading(p) => frame(ui, &mut |ui| {
+                ui.label(tr!("Téléchargement de la mise à jour…", "Downloading the update…"));
+                ui.add(egui::ProgressBar::new(p).show_percentage());
+            }),
+            State::Restarting => frame(ui, &mut |ui| {
+                ui.label(tr!("Mise à jour installée : redémarrage…", "Update installed: restarting…"));
+            }),
+            State::Failed(e) if self.update_tried => frame(ui, &mut |ui| {
+                ui.label(RichText::new(tr!("La mise à jour a échoué", "The update failed")).strong().color(ERROR));
+                ui.label(&e);
+            }),
+            _ => {}
+        }
+    }
+
+    fn update_settings(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+        use crate::update::State;
+        ui.checkbox(
+            &mut cfg.check_updates,
+            tr!("Rechercher les mises à jour automatiquement", "Check for updates automatically"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            let state = self.updater.state();
+            let text = match &state {
+                State::Checking => tr!("recherche…", "checking…").to_string(),
+                State::UpToDate => tr!("à jour", "up to date").to_string(),
+                State::Available(r) => tr!(format!("{} disponible", r.version), format!("{} available", r.version)),
+                State::Failed(e) => tr!(format!("échec : {e}"), format!("failed: {e}")),
+                _ => String::new(),
+            };
+            let mut line = format!("Version {}", crate::update::current_version());
+            if !text.is_empty() {
+                line.push_str(&format!(" · {text}"));
+            }
+            ui.label(RichText::new(line).small().color(MUTED));
+            if ui.small_button(tr!("Rechercher maintenant", "Check now")).clicked() {
+                let c = ui.ctx().clone();
+                self.updater.check_now(move || c.request_repaint());
+            }
+        });
     }
 
     fn notices(&mut self, ui: &mut egui::Ui, status: &Status) {
@@ -456,40 +588,65 @@ impl SpatialApp {
                 notice(
                     ui,
                     ERROR,
-                    "Installe VB-Audio Virtual Cable",
-                    "SpatialHub récupère le son de Windows grâce à ce câble virtuel gratuit. \
-                     Installe-le, redémarre le PC, puis choisis « CABLE Input » comme sortie par défaut.",
+                    tr!("Installe VB-Audio Virtual Cable", "Install VB-Audio Virtual Cable"),
+                    tr!(
+                        "SpatialHub récupère le son de Windows grâce à ce câble virtuel gratuit. \
+                         Installe-le, redémarre le PC, puis choisis « CABLE Input » comme sortie par défaut.",
+                        "SpatialHub captures the sound of Windows through this free virtual cable. \
+                         Install it, restart the PC, then pick \"CABLE Input\" as the default output."
+                    ),
                 );
-                if ui.button("Télécharger VB-Cable (site officiel)").clicked() {
+                if ui.button(tr!("Télécharger VB-Cable (site officiel)", "Download VB-Cable (official site)")).clicked()
+                {
                     open_external(VB_CABLE_URL, None);
                 }
             }
             EngineState::NoOutput => {
-                notice(ui, ERROR, "Aucune sortie", "Branche un casque ou des enceintes.");
+                notice(
+                    ui,
+                    ERROR,
+                    tr!("Aucune sortie", "No output"),
+                    tr!("Branche un casque ou des enceintes.", "Plug in headphones or speakers."),
+                );
             }
             EngineState::Error(e) => {
-                notice(ui, ERROR, "Problème audio (nouvel essai automatique)", e);
+                notice(
+                    ui,
+                    ERROR,
+                    tr!("Problème audio (nouvel essai automatique)", "Audio problem (retrying automatically)"),
+                    e,
+                );
             }
             EngineState::Running if !status.cable_is_default => {
                 notice(
                     ui,
                     WARN,
-                    "Windows n'envoie pas son audio vers SpatialHub",
-                    "Choisis « CABLE Input » comme périphérique de sortie dans les paramètres son de Windows.",
+                    tr!(
+                        "Windows n'envoie pas son audio vers SpatialHub",
+                        "Windows isn't sending its sound to SpatialHub"
+                    ),
+                    tr!(
+                        "Choisis « CABLE Input » comme périphérique de sortie dans les paramètres son de Windows.",
+                        "Pick \"CABLE Input\" as the output device in the Windows sound settings."
+                    ),
                 );
-                if ui.button("Ouvrir les paramètres son").clicked() {
+                if ui.button(tr!("Ouvrir les paramètres son", "Open sound settings")).clicked() {
                     open_external("ms-settings:sound", None);
                 }
             }
-            EngineState::Running if status.input_desc.starts_with("Stéréo") => {
+            EngineState::Running if status.input_desc.starts_with(tr!("Stéréo", "Stereo")) => {
                 notice(
                     ui,
                     WARN,
-                    "Astuce : passe le câble en 7.1",
-                    "Panneau Son > Lecture > CABLE Input > Configurer > 7.1 Surround. \
-                     Les jeux et films enverront alors un vrai son multicanal.",
+                    tr!("Astuce : passe le câble en 7.1", "Tip: switch the cable to 7.1"),
+                    tr!(
+                        "Panneau Son > Lecture > CABLE Input > Configurer > 7.1 Surround. \
+                         Les jeux et films enverront alors un vrai son multicanal.",
+                        "Sound panel > Playback > CABLE Input > Configure > 7.1 Surround. \
+                         Games and movies will then send true multichannel sound."
+                    ),
                 );
-                if ui.button("Ouvrir le panneau Son").clicked() {
+                if ui.button(tr!("Ouvrir le panneau Son", "Open the Sound panel")).clicked() {
                     open_external("control.exe", Some("mmsys.cpl"));
                 }
             }
@@ -498,22 +655,46 @@ impl SpatialApp {
     }
 
     fn advanced(&mut self, ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
-        egui::CollapsingHeader::new(RichText::new("Avancé").strong()).default_open(self.screenshot.is_some()).show(
-            ui,
-            |ui| {
-                ui.checkbox(&mut cfg.detect_app, "Choisir le préréglage selon l'application");
-                ui.checkbox(&mut cfg.detect_content, "Analyser le son pour choisir le préréglage");
-
-                ui.checkbox(&mut cfg.osd_presets, "Afficher un indicateur quand le préréglage change")
-                    .on_hover_text("Petite bulle « Film », « Musique » ou « Jeu » en bas de l'écran pendant 1,5 s");
-
-                ui.checkbox(&mut cfg.sync_volume, "Le volume de Windows règle la vraie sortie").on_hover_text(
-                    "Le curseur et les touches de volume agissent sur le câble virtuel : SpatialHub recopie \
-                     ce volume (et le muet) sur la vraie sortie",
+        egui::CollapsingHeader::new(RichText::new(tr!("Avancé", "Advanced")).strong())
+            .default_open(self.screenshot.is_some())
+            .show(ui, |ui| {
+                ui.checkbox(
+                    &mut cfg.detect_app,
+                    tr!("Choisir le préréglage selon l'application", "Pick the preset from the app in use"),
+                );
+                ui.checkbox(
+                    &mut cfg.detect_content,
+                    tr!("Analyser le son pour choisir le préréglage", "Analyze the sound to pick the preset"),
                 );
 
+                ui.checkbox(
+                    &mut cfg.osd_presets,
+                    tr!(
+                        "Afficher un indicateur quand le préréglage change",
+                        "Show an indicator when the preset changes"
+                    ),
+                )
+                .on_hover_text(tr!(
+                    "Petite bulle « Film », « Musique » ou « Jeu » en bas de l'écran pendant 1,5 s",
+                    "Small \"Movie\", \"Music\" or \"Game\" bubble at the bottom of the screen for 1.5 s"
+                ));
+
+                ui.checkbox(
+                    &mut cfg.sync_volume,
+                    tr!("Le volume de Windows règle la vraie sortie", "Windows volume controls the real output"),
+                )
+                .on_hover_text(tr!(
+                    "Le curseur et les touches de volume agissent sur le câble virtuel : SpatialHub recopie \
+                     ce volume (et le muet) sur la vraie sortie",
+                    "The volume slider and keys act on the virtual cable: SpatialHub copies that volume \
+                     (and mute) to the real output"
+                ));
+
                 let mut autostart = self.autostart;
-                if ui.checkbox(&mut autostart, "Lancer SpatialHub avec Windows").changed() {
+                if ui
+                    .checkbox(&mut autostart, tr!("Lancer SpatialHub avec Windows", "Start SpatialHub with Windows"))
+                    .changed()
+                {
                     match autostart::set_enabled(autostart) {
                         Ok(()) => {
                             self.autostart = autostart;
@@ -525,28 +706,39 @@ impl SpatialApp {
                 if let Some(e) = &self.autostart_error {
                     ui.colored_label(ERROR, e);
                 }
+                self.update_settings(ui, cfg);
                 if !cfg.ignored_apps.is_empty() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("Applis ignorées : {}", cfg.ignored_apps.join(", "))).small());
-                        if ui.small_button("Tout réactiver").clicked() {
+                        ui.label(
+                            RichText::new(tr!(
+                                format!("Applis ignorées : {}", cfg.ignored_apps.join(", ")),
+                                format!("Ignored apps: {}", cfg.ignored_apps.join(", "))
+                            ))
+                            .small(),
+                        );
+                        if ui.small_button(tr!("Tout réactiver", "Re-enable all")).clicked() {
                             cfg.ignored_apps.clear();
                         }
                     });
                 }
 
                 ui.add_space(4.0);
-                ui.label("Source (câble virtuel)");
+                ui.label(tr!("Source (câble virtuel)", "Source (virtual cable)"));
                 let current = cfg
                     .source_device
                     .as_ref()
                     .and_then(|id| status.devices.iter().find(|d| &d.id == id))
                     .map(|d| d.name.clone())
-                    .unwrap_or_else(|| "VB-Audio (automatique)".into());
+                    .unwrap_or_else(|| tr!("VB-Audio (automatique)", "VB-Audio (automatic)").into());
                 egui::ComboBox::from_id_salt("source")
                     .selected_text(current)
                     .width(ui.available_width() - 8.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut cfg.source_device, None, "VB-Audio (automatique)");
+                        ui.selectable_value(
+                            &mut cfg.source_device,
+                            None,
+                            tr!("VB-Audio (automatique)", "VB-Audio (automatic)"),
+                        );
                         for d in status.devices.iter().filter(|d| d.is_virtual) {
                             ui.selectable_value(&mut cfg.source_device, Some(d.id.clone()), &d.name);
                         }
@@ -554,32 +746,44 @@ impl SpatialApp {
 
                 ui.add_space(6.0);
                 meters(ui, &self.shared);
-                let mut info = format!("Latence ~{:.0} ms · CPU {:.1} %", status.latency_ms, status.cpu * 100.0);
+                let mut info = tr!(
+                    format!("Latence ~{:.0} ms · CPU {:.1} %", status.latency_ms, status.cpu * 100.0),
+                    format!("Latency ~{:.0} ms · CPU {:.1}%", status.latency_ms, status.cpu * 100.0)
+                );
                 if status.state == EngineState::Running {
-                    info.push_str(&format!(" · dérive {:+.0} ppm · coupures {}", status.drift_ppm, status.underruns));
+                    info.push_str(&tr!(
+                        format!(" · dérive {:+.0} ppm · coupures {}", status.drift_ppm, status.underruns),
+                        format!(" · drift {:+.0} ppm · dropouts {}", status.drift_ppm, status.underruns)
+                    ));
                 }
                 ui.label(RichText::new(info).small().color(MUTED));
                 if !status.output_desc.is_empty() {
-                    ui.label(RichText::new(format!("Sortie : {}", status.output_desc)).small().color(MUTED));
+                    ui.label(
+                        RichText::new(tr!(
+                            format!("Sortie : {}", status.output_desc),
+                            format!("Output: {}", status.output_desc)
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
                 }
                 ui.horizontal(|ui| {
-                    if ui.small_button("Dossier des réglages").clicked() {
+                    if ui.small_button(tr!("Dossier des réglages", "Settings folder")).clicked() {
                         open_external(&crate::config::data_dir().display().to_string(), None);
                     }
-                    if ui.small_button("Réinitialiser tout").clicked() {
+                    if ui.small_button(tr!("Réinitialiser tout", "Reset everything")).clicked() {
                         *cfg = Config::default();
                     }
                 });
-            },
-        );
+            });
     }
 }
 
 fn preset_section(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
-    section_title(ui, "Préréglage");
-    let labels = ["Auto", "Film", "Musique", "Jeu"];
+    section_title(ui, tr!("Préréglage", "Preset"));
+    let labels = ["Auto", Preset::Film.label(), Preset::Musique.label(), Preset::Jeu.label()];
     let selected = if cfg.auto_preset { 0 } else { 1 + Preset::ALL.iter().position(|p| *p == cfg.preset).unwrap_or(0) };
-    if let Some(i) = segmented(ui, &labels, Some(selected)) {
+    if let Some(i) = segmented(ui, &labels, Some(selected), "") {
         if i == 0 {
             cfg.auto_preset = true;
         } else {
@@ -589,13 +793,16 @@ fn preset_section(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
     }
     if cfg.auto_preset {
         let text = match &status.auto {
-            Some(d) => format!("Choisi : {} · {}", d.preset.label(), d.reason),
-            None => "Analyse en cours…".into(),
+            Some(d) => tr!(
+                format!("Choisi : {} · {}", d.preset.label(), d.reason),
+                format!("Chosen: {} · {}", d.preset.label(), d.reason)
+            ),
+            None => tr!("Analyse en cours…", "Analyzing…").into(),
         };
         ui.label(RichText::new(text).color(MUTED));
         // Permet de corriger une mauvaise déduction (ex. une appli prise pour un jeu).
         if let Some(exe) = status.auto.as_ref().and_then(|d| d.decided_by_app.clone())
-            && ui.small_button(format!("Ne pas tenir compte de {exe}")).clicked()
+            && ui.small_button(tr!(format!("Ne pas tenir compte de {exe}"), format!("Ignore {exe}"))).clicked()
             && !cfg.ignored_apps.contains(&exe)
         {
             cfg.ignored_apps.push(exe);
@@ -606,17 +813,32 @@ fn preset_section(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
 fn sliders_section(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
     let preset = if cfg.auto_preset { status.preset } else { cfg.preset };
     ui.horizontal(|ui| {
-        section_title(ui, &format!("Réglages « {} »", preset.label()));
+        section_title(ui, &tr!(format!("Réglages « {} »", preset.label()), format!("\"{}\" settings", preset.label())));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Par défaut").clicked() {
+            if ui.small_button(tr!("Par défaut", "Default")).clicked() {
                 *cfg.sliders_mut(preset) = Sliders::defaults(preset);
             }
         });
     });
     let s = cfg.sliders_mut(preset);
-    slider_row(ui, "Intensité", "Force de l'effet : 0 = stéréo normale", &mut s.intensity);
-    slider_row(ui, "Pièce", "Taille et présence de la pièce virtuelle", &mut s.room);
-    slider_row(ui, "Largeur", "Écartement des sons devant toi", &mut s.width);
+    slider_row(
+        ui,
+        tr!("Intensité", "Intensity"),
+        tr!("Force de l'effet : 0 = stéréo normale", "Effect strength: 0 = plain stereo"),
+        &mut s.intensity,
+    );
+    slider_row(
+        ui,
+        tr!("Pièce", "Room"),
+        tr!("Taille et présence de la pièce virtuelle", "Size and presence of the virtual room"),
+        &mut s.room,
+    );
+    slider_row(
+        ui,
+        tr!("Largeur", "Width"),
+        tr!("Écartement des sons devant toi", "How wide the sounds in front of you are spread"),
+        &mut s.width,
+    );
 }
 
 fn slider_row(ui: &mut egui::Ui, label: &str, help: &str, value: &mut f32) {
@@ -633,17 +855,36 @@ fn slider_row(ui: &mut egui::Ui, label: &str, help: &str, value: &mut f32) {
 
 fn eq_section(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
     ui.horizontal(|ui| {
-        section_title(ui, "Égaliseur");
+        section_title(ui, tr!("Égaliseur", "Equalizer"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(cfg.eq != Default::default(), egui::Button::new("À plat").small()).clicked() {
+            if ui.add_enabled(cfg.eq != Default::default(), egui::Button::new(tr!("À plat", "Flat")).small()).clicked()
+            {
                 cfg.eq = Default::default();
             }
         });
     });
     let r = crate::dsp::eq::RANGE_DB;
-    eq_row(ui, "Graves", "Basses fréquences (autour de 120 Hz et en dessous)", &mut cfg.eq.low, r);
-    eq_row(ui, "Médiums", "Voix et instruments (autour de 1 kHz)", &mut cfg.eq.mid, r);
-    eq_row(ui, "Aigus", "Brillance et détails (6 kHz et au-dessus)", &mut cfg.eq.high, r);
+    eq_row(
+        ui,
+        tr!("Graves", "Low"),
+        tr!("Basses fréquences (autour de 120 Hz et en dessous)", "Low frequencies (around 120 Hz and below)"),
+        &mut cfg.eq.low,
+        r,
+    );
+    eq_row(
+        ui,
+        tr!("Médiums", "Mid"),
+        tr!("Voix et instruments (autour de 1 kHz)", "Voices and instruments (around 1 kHz)"),
+        &mut cfg.eq.mid,
+        r,
+    );
+    eq_row(
+        ui,
+        tr!("Aigus", "High"),
+        tr!("Brillance et détails (6 kHz et au-dessus)", "Brilliance and detail (6 kHz and above)"),
+        &mut cfg.eq.high,
+        r,
+    );
     if let Some(out) = &status.output {
         bass_row(ui, cfg, &out.id, status.output_kind == OutputKind::Enceintes);
     }
@@ -654,24 +895,29 @@ fn bass_row(ui: &mut egui::Ui, cfg: &mut Config, out_id: &str, speakers: bool) {
     let mut bp = cfg.bass_for(out_id);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.add_sized([70.0, 20.0], egui::Label::new("Basses")).on_hover_text(
+        ui.add_sized([70.0, 20.0], egui::Label::new(tr!("Basses", "Bass"))).on_hover_text(tr!(
             "Basses franches et distinctes : grave renforcé et resserré, bas-médium éclairci, et plus \
              de basses quand le volume est bas. Réglage mémorisé pour cette sortie.",
-        );
+            "Tight, distinct bass: stronger and firmer low end, cleaner low mids, and more bass when \
+             the volume is low. Saved for this output."
+        ));
         let mut pct = (bp.amount * 100.0).round();
         let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).step_by(5.0).show_value(false));
         if resp.double_clicked() {
             pct = 0.0;
         }
         bp.amount = pct / 100.0;
-        let text = if pct < 0.5 { "Non".to_string() } else { format!("{pct:.0} %") };
+        let text = if pct < 0.5 { tr!("Non", "Off").to_string() } else { format!("{pct:.0} %") };
         ui.label(RichText::new(text).color(MUTED));
     });
     if speakers {
-        ui.checkbox(&mut bp.subwoofer, "Caisson de basses sur cette sortie").on_hover_text(
-            "Sans caisson, SpatialHub fait entendre les basses trop graves pour de petites enceintes \
-             en ajoutant leurs harmoniques (l'oreille reconstitue la note).",
-        );
+        ui.checkbox(&mut bp.subwoofer, tr!("Caisson de basses sur cette sortie", "Subwoofer on this output"))
+            .on_hover_text(tr!(
+                "Sans caisson, SpatialHub fait entendre les basses trop graves pour de petites enceintes \
+                 en ajoutant leurs harmoniques (l'oreille reconstitue la note).",
+                "Without a subwoofer, SpatialHub makes bass too deep for small speakers audible by \
+                 adding its harmonics (the ear fills in the note)."
+            ));
     }
     if bp != cfg.bass_for(out_id) {
         cfg.set_bass(out_id, bp);
@@ -696,10 +942,12 @@ fn eq_row(ui: &mut egui::Ui, label: &str, help: &str, value: &mut f32, range: f3
 }
 
 fn output_section(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
-    section_title(ui, "Sortie");
+    section_title(ui, tr!("Sortie", "Output"));
     let auto_name = match &status.output {
-        Some(o) if cfg.output_device.is_none() => format!("Automatique ({})", o.name),
-        _ => "Automatique".into(),
+        Some(o) if cfg.output_device.is_none() => {
+            tr!(format!("Automatique ({})", o.name), format!("Automatic ({})", o.name))
+        }
+        _ => tr!("Automatique", "Automatic").into(),
     };
     let current = cfg
         .output_device
@@ -716,31 +964,54 @@ fn output_section(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
     if let Some(out) = &status.output {
         // Le choix est mémorisé pour cette sortie uniquement.
         let modes = [OutputMode::Auto, OutputMode::Casque, OutputMode::Enceintes];
-        let detected = if out.form_factor.is_headphones() { "casque" } else { "enceintes" };
-        let auto_label = format!("Auto ({detected})");
-        let labels = [auto_label.as_str(), "Casque", "Enceintes"];
+        let detected =
+            if out.form_factor.is_headphones() { tr!("casque", "headphones") } else { tr!("enceintes", "speakers") };
+        // En anglais « Auto (headphones) » ne tient pas : le type détecté passe dans l'infobulle.
+        let auto_label = tr!(format!("Auto ({detected})"), "Auto".to_string());
+        let labels = [auto_label.as_str(), OutputKind::Casque.label(), OutputKind::Enceintes.label()];
         let mode = cfg.output_mode_for(&out.id);
         let sel = modes.iter().position(|m| *m == mode);
-        if let Some(i) = segmented(ui, &labels, sel) {
+        if let Some(i) = segmented(
+            ui,
+            &labels,
+            sel,
+            &tr!(format!("Détecté par Windows : {detected}"), format!("Detected by Windows: {detected}")),
+        ) {
             cfg.set_output_mode(&out.id, modes[i]);
         }
         let hint = if mode == OutputMode::Auto && out.form_factor.is_headphones() {
-            "Windows annonce une prise casque. Si tu y as branché des enceintes, choisis « Enceintes »."
+            tr!(
+                "Windows annonce une prise casque. Si tu y as branché des enceintes, choisis « Enceintes ».",
+                "Windows reports a headphone jack. If speakers are plugged into it, choose \"Speakers\"."
+            )
         } else {
-            "Choix mémorisé pour cette sortie."
+            tr!("Choix mémorisé pour cette sortie.", "Saved for this output.")
         };
         ui.label(RichText::new(hint).small().color(MUTED));
         let hk = status_hotkey(status);
         if !hk.is_empty() {
             let ok = hk == cfg.hotkey;
-            let text = if ok { format!("Bascule rapide : {hk}") } else { hk };
+            let text = if ok { tr!(format!("Bascule rapide : {hk}"), format!("Quick switch: {hk}")) } else { hk };
             ui.label(RichText::new(text).small().color(if ok { MUTED } else { WARN }));
         }
     }
     if status.output_kind == OutputKind::Enceintes && status.passthrough {
-        ui.label(RichText::new("Système multicanal détecté : canaux envoyés directement.").small().color(MUTED));
+        ui.label(
+            RichText::new(tr!(
+                "Système multicanal détecté : canaux envoyés directement.",
+                "Multichannel system detected: channels sent directly."
+            ))
+            .small()
+            .color(MUTED),
+        );
     }
-    ui.checkbox(&mut cfg.auto_level, "Niveau automatique (évite saturation et sauts de volume)");
+    ui.checkbox(
+        &mut cfg.auto_level,
+        tr!(
+            "Niveau automatique (évite saturation et sauts de volume)",
+            "Automatic level (avoids clipping and volume jumps)"
+        ),
+    );
     direct_apps_ui(ui, cfg, status);
 }
 
@@ -757,11 +1028,12 @@ fn app_label(exe: &str) -> String {
 fn direct_apps_ui(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
     let r = &status.routing;
     ui.add_space(8.0);
-    ui.label(RichText::new("Applis en direct").strong());
+    ui.label(RichText::new(tr!("Applis en direct", "Direct apps")).strong());
     ui.label(
-        RichText::new(
+        RichText::new(tr!(
             "Elles sortent directement sur ta sortie, sans effet ni égaliseur : idéal pour la musique pendant un jeu.",
-        )
+            "They play straight to your output, without effect or equalizer: ideal for music during a game."
+        ))
         .small()
         .color(MUTED),
     );
@@ -777,7 +1049,11 @@ fn direct_apps_ui(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
             if active {
                 text = text.color(ACCENT);
             }
-            let hint = if active { "Redirigée en ce moment. Clic : retirer" } else { "Pas lancée. Clic : retirer" };
+            let hint = if active {
+                tr!("Redirigée en ce moment. Clic : retirer", "Redirected right now. Click: remove")
+            } else {
+                tr!("Pas lancée. Clic : retirer", "Not running. Click: remove")
+            };
             if ui.small_button(text).on_hover_text(hint).clicked() {
                 remove = Some(i);
             }
@@ -785,18 +1061,32 @@ fn direct_apps_ui(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
         let listed = |exe: &str| cfg.direct_apps.iter().any(|x| x.eq_ignore_ascii_case(exe));
         let candidates: Vec<&String> = r.cable_apps.iter().filter(|e| !listed(e)).collect();
         let mut chosen = None;
-        egui::ComboBox::from_id_salt("add_direct").selected_text("+ Ajouter").width(120.0).show_ui(ui, |ui| {
-            if candidates.is_empty() {
-                ui.label(RichText::new("Lance ta musique : elle apparaîtra ici.").small().color(MUTED));
-            }
-            for exe in candidates {
-                let music = crate::audio::routing::MUSIC_APPS.contains(&exe.as_str());
-                let label = if music { format!("{} (musique)", app_label(exe)) } else { app_label(exe) };
-                if ui.selectable_label(false, label).clicked() {
-                    chosen = Some(exe.clone());
+        egui::ComboBox::from_id_salt("add_direct").selected_text(tr!("+ Ajouter", "+ Add")).width(120.0).show_ui(
+            ui,
+            |ui| {
+                if candidates.is_empty() {
+                    ui.label(
+                        RichText::new(tr!(
+                            "Lance ta musique : elle apparaîtra ici.",
+                            "Start your music: it will show up here."
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
                 }
-            }
-        });
+                for exe in candidates {
+                    let music = crate::audio::routing::MUSIC_APPS.contains(&exe.as_str());
+                    let label = if music {
+                        tr!(format!("{} (musique)", app_label(exe)), format!("{} (music)", app_label(exe)))
+                    } else {
+                        app_label(exe)
+                    };
+                    if ui.selectable_label(false, label).clicked() {
+                        chosen = Some(exe.clone());
+                    }
+                }
+            },
+        );
         if let Some(exe) = chosen {
             cfg.direct_apps.push(exe);
         }
@@ -805,14 +1095,24 @@ fn direct_apps_ui(ui: &mut egui::Ui, cfg: &mut Config, status: &Status) {
         cfg.direct_apps.remove(i);
     }
     if !cfg.direct_apps.is_empty() {
-        ui.checkbox(&mut cfg.direct_only_in_game, "Seulement pendant un jeu").on_hover_text(
-            "Le reste du temps, ces applis passent par SpatialHub (effet + égaliseur). \
-             Après avoir quitté le jeu, la bascule se fait au bout de 15 s.",
+        ui.checkbox(&mut cfg.direct_only_in_game, tr!("Seulement pendant un jeu", "Only during a game")).on_hover_text(
+            tr!(
+                "Le reste du temps, ces applis passent par SpatialHub (effet + égaliseur). \
+                 Après avoir quitté le jeu, la bascule se fait au bout de 15 s.",
+                "The rest of the time, these apps go through SpatialHub (effect + equalizer). \
+                 After you quit the game, they switch back after 15 s."
+            ),
         );
         if cfg.direct_only_in_game {
             let text = match &r.game {
-                Some(g) => format!("Jeu détecté ({}) : applis en direct.", app_label(g)),
-                None => "Pas de jeu : ces applis passent par SpatialHub.".into(),
+                Some(g) => tr!(
+                    format!("Jeu détecté ({}) : applis en direct.", app_label(g)),
+                    format!("Game detected ({}): apps played directly.", app_label(g))
+                ),
+                None => {
+                    tr!("Pas de jeu : ces applis passent par SpatialHub.", "No game: these apps go through SpatialHub.")
+                        .into()
+                }
             };
             ui.label(RichText::new(text).small().color(MUTED));
         }
@@ -825,7 +1125,7 @@ fn status_hotkey(status: &Status) -> String {
 
 fn meters(ui: &mut egui::Ui, shared: &Shared) {
     let live = &shared.live;
-    for (name, v) in [("G", live.meter_l.get()), ("D", live.meter_r.get())] {
+    for (name, v) in [(tr!("G", "L"), live.meter_l.get()), (tr!("D", "R"), live.meter_r.get())] {
         ui.horizontal(|ui| {
             ui.label(RichText::new(name).small().color(MUTED));
             let w = ui.available_width() - 8.0;
@@ -841,6 +1141,13 @@ fn meters(ui: &mut egui::Ui, shared: &Shared) {
     }
     let red = live.limiter_reduction.get();
     if red < 0.97 {
-        ui.label(RichText::new(format!("Limiteur : -{:.1} dB", -20.0 * red.log10())).small().color(WARN));
+        ui.label(
+            RichText::new(tr!(
+                format!("Limiteur : -{:.1} dB", -20.0 * red.log10()),
+                format!("Limiter: -{:.1} dB", -20.0 * red.log10())
+            ))
+            .small()
+            .color(WARN),
+        );
     }
 }

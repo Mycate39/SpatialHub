@@ -119,7 +119,7 @@ fn describe(d: &IMMDevice) -> Result<DeviceInfo> {
                 CoTaskMemFree(Some(p.0 as *const _));
                 s
             }
-            Err(_) => "Périphérique inconnu".to_string(),
+            Err(_) => tr!("Périphérique inconnu", "Unknown device").to_string(),
         };
         let _ = PropVariantClear(&mut v);
         let mut ff = store.GetValue(&PKEY_AudioEndpoint_FormFactor)?;

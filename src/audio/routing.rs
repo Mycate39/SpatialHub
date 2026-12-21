@@ -173,8 +173,13 @@ pub fn run(shared: std::sync::Arc<Shared>) {
         Ok(p) => Some(p),
         Err(e) => {
             log::warn!("redirection par application indisponible : {e}");
-            shared.routing.lock().unwrap().error =
-                Some("Cette version de Windows ne permet pas de rediriger les applis.".into());
+            shared.routing.lock().unwrap().error = Some(
+                tr!(
+                    "Cette version de Windows ne permet pas de rediriger les applis.",
+                    "This version of Windows can't redirect apps."
+                )
+                .into(),
+            );
             None
         }
     };

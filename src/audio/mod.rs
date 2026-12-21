@@ -41,8 +41,8 @@ pub enum OutputKind {
 impl OutputKind {
     pub fn label(self) -> &'static str {
         match self {
-            OutputKind::Casque => "Casque",
-            OutputKind::Enceintes => "Enceintes",
+            OutputKind::Casque => tr!("Casque", "Headphones"),
+            OutputKind::Enceintes => tr!("Enceintes", "Speakers"),
         }
     }
 }
@@ -252,7 +252,10 @@ fn start_streams(
                 stop.store(true, Ordering::Relaxed);
                 drop(prod_tx);
                 let _ = cap_thread.join();
-                return Err(format!("ouverture de « {} » impossible : {e}", output.name));
+                return Err(tr!(
+                    format!("ouverture de « {} » impossible : {e}", output.name),
+                    format!("cannot open \"{}\": {e}", output.name)
+                ));
             }
         };
 
@@ -281,9 +284,12 @@ fn start_streams(
 
     let input_desc = format!("{} · {} kHz", layout::layout_name(&layout), cfmt.rate as f32 / 1000.0);
     let output_desc = if passthrough {
-        format!("{} canaux directs · {} kHz", rfmt.channels, rfmt.rate as f32 / 1000.0)
+        tr!(
+            format!("{} canaux directs · {} kHz", rfmt.channels, rfmt.rate as f32 / 1000.0),
+            format!("{} direct channels · {} kHz", rfmt.channels, rfmt.rate as f32 / 1000.0)
+        )
     } else {
-        format!("Stéréo · {} kHz", rfmt.rate as f32 / 1000.0)
+        format!("{} · {} kHz", tr!("Stéréo", "Stereo"), rfmt.rate as f32 / 1000.0)
     };
     log::info!("flux démarrés : {} ({input_desc}) → {} ({output_desc})", source.name, output.name);
     Ok(Running {

@@ -21,9 +21,12 @@ pub type ErrorSlot = Arc<Mutex<Option<String>>>;
 
 fn describe_error(e: &windows::core::Error) -> String {
     if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
-        "périphérique déconnecté".to_string()
+        tr!("périphérique déconnecté", "device disconnected").to_string()
     } else {
-        format!("erreur audio {:#010x} : {}", e.code().0, e.message())
+        tr!(
+            format!("erreur audio {:#010x} : {}", e.code().0, e.message()),
+            format!("audio error {:#010x}: {}", e.code().0, e.message())
+        )
     }
 }
 
@@ -74,14 +77,17 @@ pub fn spawn_capture(
             devices::com_init();
             boost_thread();
             if let Err(e) = capture_thread(&device_id, &stop, fmt_tx, prod_rx) {
-                report(&errors, format!("capture : {}", describe_error(&e)));
+                report(
+                    &errors,
+                    tr!(format!("capture : {}", describe_error(&e)), format!("capture: {}", describe_error(&e))),
+                );
             }
         })
         .map_err(|e| e.to_string())?;
     match fmt_rx.recv_timeout(Duration::from_secs(5)) {
         Ok(Ok(fmt)) => Ok((handle, fmt, prod_tx)),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err("la capture ne répond pas".into()),
+        Err(_) => Err(tr!("la capture ne répond pas", "capture is not responding").into()),
     }
 }
 
@@ -198,14 +204,17 @@ pub fn spawn_render(
             devices::com_init();
             boost_thread();
             if let Err(e) = render_thread(&device_id, channels, rate, mask, &stop, fmt_tx, pipe_rx) {
-                report(&errors, format!("sortie : {}", describe_error(&e)));
+                report(
+                    &errors,
+                    tr!(format!("sortie : {}", describe_error(&e)), format!("output: {}", describe_error(&e))),
+                );
             }
         })
         .map_err(|e| e.to_string())?;
     match fmt_rx.recv_timeout(Duration::from_secs(5)) {
         Ok(Ok(fmt)) => Ok((handle, fmt, pipe_tx)),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err("la sortie ne répond pas".into()),
+        Err(_) => Err(tr!("la sortie ne répond pas", "output is not responding").into()),
     }
 }
 

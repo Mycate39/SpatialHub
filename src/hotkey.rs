@@ -84,12 +84,12 @@ impl Osd {
         // Glyphes de la police Segoe MDL2 Assets : E7F6 = casque, E7F5 = haut-parleurs,
         // E714 = vidéo, E8D6 = note de musique, E7FC = manette.
         match self {
-            Osd::Casque => ("\u{E7F6}", "Casque"),
-            Osd::Enceintes => ("\u{E7F5}", "Enceintes"),
-            Osd::NoOutput => ("\u{E7BA}", "Aucune sortie"),
-            Osd::Film => ("\u{E714}", "Film"),
-            Osd::Musique => ("\u{E8D6}", "Musique"),
-            Osd::Jeu => ("\u{E7FC}", "Jeu"),
+            Osd::Casque => ("\u{E7F6}", tr!("Casque", "Headphones")),
+            Osd::Enceintes => ("\u{E7F5}", tr!("Enceintes", "Speakers")),
+            Osd::NoOutput => ("\u{E7BA}", tr!("Aucune sortie", "No output")),
+            Osd::Film => ("\u{E714}", crate::config::Preset::Film.label()),
+            Osd::Musique => ("\u{E8D6}", crate::config::Preset::Musique.label()),
+            Osd::Jeu => ("\u{E7FC}", crate::config::Preset::Jeu.label()),
         }
     }
 
@@ -275,7 +275,9 @@ pub fn spawn(shared: Arc<Shared>, spec: String) {
                 }
             };
             match parse(&spec) {
-                None => set_status(format!("Raccourci « {spec} » invalide")),
+                None => {
+                    set_status(tr!(format!("Raccourci « {spec} » invalide"), format!("Invalid shortcut \"{spec}\"")))
+                }
                 Some((mods, vk)) => match unsafe { RegisterHotKey(None, 1, mods, vk) } {
                     Ok(()) => {
                         set_status(spec.clone());
@@ -283,7 +285,10 @@ pub fn spawn(shared: Arc<Shared>, spec: String) {
                     }
                     Err(e) => {
                         log::warn!("raccourci {spec} : {e}");
-                        set_status(format!("{spec} est déjà pris par une autre application"));
+                        set_status(tr!(
+                            format!("{spec} est déjà pris par une autre application"),
+                            format!("{spec} is already used by another app")
+                        ));
                     }
                 },
             }

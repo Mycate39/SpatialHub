@@ -56,10 +56,13 @@ pub fn app_preset(cfg: &Config, app: &ForegroundApp) -> Option<(Preset, String)>
         return None;
     }
     if GAME_PATHS.iter().any(|p| app.path.contains(p)) {
-        return Some((Preset::Jeu, format!("{} (jeu installé)", app.exe)));
+        return Some((
+            Preset::Jeu,
+            tr!(format!("{} (jeu installé)", app.exe), format!("{} (installed game)", app.exe)),
+        ));
     }
     if app.fullscreen {
-        return Some((Preset::Jeu, format!("{} (plein écran)", app.exe)));
+        return Some((Preset::Jeu, tr!(format!("{} (plein écran)", app.exe), format!("{} (full screen)", app.exe))));
     }
     None
 }
@@ -100,7 +103,7 @@ impl AutoController {
             last_app: None,
             decision: AutoDecision {
                 preset: initial,
-                reason: "démarrage".into(),
+                reason: tr!("démarrage", "starting").into(),
                 app: None,
                 decided_by_app: None,
                 content: None,
@@ -140,9 +143,12 @@ impl AutoController {
         let from_app = self.last_app.as_ref().and_then(|a| app_preset(cfg, a).map(|r| (r, a.exe.clone())));
         let decided_by_app = from_app.as_ref().map(|(_, exe)| exe.clone());
         let (preset, reason) = match (from_app, content) {
-            (Some(((p, why), _)), _) => (p, format!("application : {why}")),
-            (None, Some(p)) => (p, format!("contenu détecté : {}", p.label().to_lowercase())),
-            (None, None) => (self.decision.preset, "en attente de son".into()),
+            (Some(((p, why), _)), _) => (p, tr!(format!("application : {why}"), format!("app: {why}"))),
+            (None, Some(p)) => {
+                let what = p.label().to_lowercase();
+                (p, tr!(format!("contenu détecté : {what}"), format!("detected content: {what}")))
+            }
+            (None, None) => (self.decision.preset, tr!("en attente de son", "waiting for sound").into()),
         };
         self.decision = AutoDecision {
             preset,

@@ -1,6 +1,8 @@
 // En version finale, pas de fenêtre console.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
 mod audio;
 mod auto;
 mod autostart;
@@ -10,6 +12,7 @@ mod dsp;
 mod hotkey;
 mod logger;
 mod ui;
+mod update;
 
 use std::path::PathBuf;
 
@@ -28,6 +31,23 @@ Utilisation : spatialhub [options]
   --output <texte>     utilise comme sortie le périphérique dont le nom contient <texte>
   --osd-test casque|enceintes|film|musique|jeu  affiche l'indicateur du raccourci (test)
   --verbose            journal détaillé
+";
+
+const HELP_EN: &str = "SpatialHub — spatial sound for Windows
+
+Usage: spatialhub [options]
+
+  (no option)          starts in the background, in the notification area
+                       (launching the app again while it runs opens its window)
+  --window             starts with the settings window open
+  --quit               cleanly quits the running instance (exit code 0 if it stopped)
+  --list-devices       lists the audio outputs
+  --demo [file]        writes a binaural demo (WAV) to listen to with headphones
+  --demo-speakers [f]  same, rendered for speakers
+  --source <text>      uses as source the output whose name contains <text>
+  --output <text>      uses as output the device whose name contains <text>
+  --osd-test casque|enceintes|film|musique|jeu  shows the shortcut indicator (test)
+  --verbose            detailed log
 ";
 
 fn attach_console() {
@@ -49,7 +69,7 @@ fn main() {
 
     if has("--help") || has("-h") {
         attach_console();
-        print!("{HELP}");
+        print!("{}", tr!(HELP, HELP_EN));
         return;
     }
 
@@ -109,7 +129,9 @@ fn main() {
     }
 
     // Les captures de test tournent à côté d'une instance déjà ouverte.
-    if !has("--screenshot") && !autostart::claim_single_instance() {
+    // Après une mise à jour, l'ancienne version finit de se fermer : on l'attend.
+    let wait = if has("--after-update") { std::time::Duration::from_secs(20) } else { std::time::Duration::ZERO };
+    if !has("--screenshot") && !autostart::claim_single_instance(wait) {
         log::info!("SpatialHub tourne déjà");
         return;
     }
@@ -141,6 +163,7 @@ fn main() {
     }
 
     log::info!("démarrage de SpatialHub {}", env!("CARGO_PKG_VERSION"));
+    update::cleanup_later();
     let hotkey_spec = cfg.hotkey.clone();
     let service = audio::AudioService::start(cfg);
     hotkey::spawn(service.shared.clone(), hotkey_spec);
