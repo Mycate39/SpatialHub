@@ -51,9 +51,10 @@ SpatialHub picks your real output by itself (headphones first) and shows it in t
   preset, quit). Closing the window only hides it.
 - **Switch** at the top right: turns the effect off (sound keeps playing, in plain stereo).
 - **Presets**: *Movie*, *Music*, *Game*, or **Auto**, which picks for you:
-  1. from the app in the foreground (Spotify › Music, VLC › Movie, Steam game or full screen ›
-     Game…);
-  2. otherwise from the sound itself (dialogue, multichannel sound, impacts…), with a few
+  1. a game in the foreground (Steam game, full screen…) › Game;
+  2. otherwise the app most of the sound comes from, even in the background (AirPlay2Win or
+     Spotify › Music, VLC › Movie…), then the known app in the foreground;
+  3. otherwise from the sound itself (dialogue, multichannel sound, impacts…), with a few
      seconds of hindsight so it doesn't keep switching.
   If an app is wrongly taken for a game, the "Ignore…" button under the presets makes
   SpatialHub ignore it (list in *Advanced*).

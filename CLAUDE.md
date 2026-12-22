@@ -72,8 +72,10 @@ $env:SPATIALHUB_DATA_DIR = "<dossier temporaire>"; .\target\release\spatialhub.e
   - `pipeline.rs` côté lecture : file rtrb → rééchantillonneur → moteur par blocs → tampon.
   - `mod.rs` superviseur (toutes les 100 ms) : choix des périphériques, (re)démarrage des flux,
     application de la config, état pour l'interface.
-- `src/auto/` — préréglage automatique : application au premier plan (`foreground.rs`, règles
-  de `config.app_rules`, chemins de jeux, plein écran) puis contenu (`content.rs`, vote lissé).
+- `src/auto/` — préréglage automatique, dans l'ordre : jeu au premier plan (`foreground.rs`, chemins
+  de jeux, plein écran), appli d'où vient principalement le son (`source.rs`, vote sur ~3 s des
+  vumètres de session lus par `routing.rs`), autre appli connue au premier plan, puis contenu
+  (`content.rs`, vote lissé). Applis connues : `config.app_rules`, puis `routing::MUSIC_APPS`.
 - `src/ui/` — fenêtre egui (`mod.rs`), icône dessinée par le code, menu de notification, PNG.
 - `src/hotkey.rs` raccourci global (RegisterHotKey, fil à part avec sa boucle de messages) qui bascule
   casque/enceintes pour la sortie en cours, et indicateur GDI à l'écran (`--osd-test`), aussi

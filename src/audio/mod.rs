@@ -356,7 +356,12 @@ fn supervisor(shared: Arc<Shared>) {
         }
 
         // Préréglage effectif et réglages correspondants.
-        let decision = if cfg.auto_preset { Some(auto.tick(&cfg, &shared.features).clone()) } else { None };
+        let decision = if cfg.auto_preset {
+            let main_source = shared.routing.lock().unwrap().main_source.clone();
+            Some(auto.tick(&cfg, &shared.features, main_source.as_deref()).clone())
+        } else {
+            None
+        };
         let preset = decision.as_ref().map(|d| d.preset).unwrap_or(cfg.preset);
         let sliders = cfg.sliders(preset);
 

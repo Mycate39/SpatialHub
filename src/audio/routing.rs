@@ -8,10 +8,12 @@
 
 use super::Shared;
 use super::devices;
+use crate::auto::source::SourceVote;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{IAudioSessionControl2, IAudioSessionManager2};
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -25,6 +27,8 @@ use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface};
 pub struct RoutingInfo {
     /// Applications qui envoient du son dans le câble en ce moment (noms d'exécutables).
     pub cable_apps: Vec<String>,
+    /// Application d'où vient principalement le son du câble.
+    pub main_source: Option<String>,
     /// Applications « en direct » actuellement redirigées.
     pub routed: Vec<String>,
     /// Message si la redirection est impossible sur cette version de Windows.
@@ -37,8 +41,10 @@ pub struct RoutingInfo {
 /// dans SpatialHub : un passage rapide sur Discord ne fait pas tout basculer.
 const GAME_GRACE: Duration = Duration::from_secs(15);
 
-/// Lecteurs de musique proposés en premier dans la liste.
+/// Lecteurs de musique : signalés dans la liste des applis en direct, et préréglage Musique en
+/// automatique quand le son vient principalement d'eux (sauf règle contraire dans `app_rules`).
 pub const MUSIC_APPS: &[&str] = &[
+    "airplay2win.exe",
     "spotify.exe",
     "deezer.exe",
     "tidal.exe",
@@ -145,9 +151,9 @@ fn processes() -> HashMap<u32, String> {
     map
 }
 
-/// Processus qui ont une session audio ouverte sur le périphérique.
-fn session_pids(device_id: &str) -> Vec<u32> {
-    let get = || -> windows::core::Result<Vec<u32>> {
+/// Processus qui ont une session audio ouverte sur le périphérique, avec leur vumètre.
+fn sessions(device_id: &str) -> Vec<(u32, Option<IAudioMeterInformation>)> {
+    let get = || -> windows::core::Result<Vec<_>> {
         let dev = devices::get_device(device_id)?;
         let mut pids = Vec::new();
         unsafe {
@@ -158,7 +164,7 @@ fn session_pids(device_id: &str) -> Vec<u32> {
                 if let Ok(pid) = ctl.GetProcessId()
                     && pid != 0
                 {
-                    pids.push(pid);
+                    pids.push((pid, ctl.cast().ok()));
                 }
             }
         }
@@ -192,6 +198,8 @@ pub fn run(shared: std::sync::Arc<Shared>) {
         .unwrap_or_default();
     // Dernier jeu vu au premier plan, et quand.
     let mut last_game: Option<(String, Instant)> = None;
+    let mut vote = SourceVote::default();
+    let mut last_sample = Instant::now();
 
     while !shared.is_quitting() {
         let cfg = shared.config();
@@ -214,16 +222,18 @@ pub fn run(shared: std::sync::Arc<Shared>) {
         let wanted: HashSet<String> =
             if active { cfg.direct_apps.iter().map(|s| s.to_lowercase()).collect() } else { HashSet::new() };
 
-        let mut cable_apps: Vec<String> = status
+        let cable_sessions: Vec<(String, Option<IAudioMeterInformation>)> = status
             .source
             .as_ref()
-            .map(|s| session_pids(&s.id))
+            .map(|s| sessions(&s.id))
             .unwrap_or_default()
             .into_iter()
-            .filter(|pid| *pid != own_pid)
-            .filter_map(|pid| procs.get(&pid).cloned())
-            .filter(|exe| exe != "spatialhub.exe")
+            .filter(|(pid, _)| *pid != own_pid)
+            .filter_map(|(pid, meter)| Some((procs.get(&pid)?.clone(), meter)))
+            .filter(|(exe, _)| exe != "spatialhub.exe")
             .collect();
+        vote.retain(|exe| cable_sessions.iter().any(|(e, _)| e == exe));
+        let mut cable_apps: Vec<String> = cable_sessions.iter().map(|(exe, _)| exe.clone()).collect();
         cable_apps.sort();
         cable_apps.dedup();
         if shared.routing.lock().unwrap().cable_apps != cable_apps {
@@ -277,6 +287,19 @@ pub fn run(shared: std::sync::Arc<Shared>) {
         for _ in 0..15 {
             if shared.is_quitting() {
                 break;
+            }
+            let levels: Vec<(String, f32)> = cable_sessions
+                .iter()
+                .filter_map(|(exe, m)| Some((exe.clone(), unsafe { m.as_ref()?.GetPeakValue() }.ok()?)))
+                .collect();
+            vote.update(&levels, last_sample.elapsed().as_secs_f32().min(1.0));
+            last_sample = Instant::now();
+            {
+                let mut info = shared.routing.lock().unwrap();
+                if info.main_source.as_deref() != vote.main() {
+                    log::info!("son principal : {}", vote.main().unwrap_or("aucun"));
+                    info.main_source = vote.main().map(str::to_string);
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }

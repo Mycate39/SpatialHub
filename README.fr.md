@@ -50,9 +50,10 @@ SpatialHub choisit tout seul ta vraie sortie (le casque en priorité) et l'indiq
   (activer/désactiver, préréglage, quitter). Fermer la fenêtre la cache seulement.
 - **Interrupteur** en haut à droite : coupe l'effet (le son continue, en stéréo normale).
 - **Préréglages** : *Film*, *Musique*, *Jeu*, ou **Auto** qui choisit à ta place :
-  1. d'après l'application au premier plan (Spotify › Musique, VLC › Film, jeu Steam ou plein
-     écran › Jeu…) ;
-  2. sinon d'après le son lui-même (dialogues, son multicanal, impacts…), avec quelques
+  1. un jeu au premier plan (jeu Steam, plein écran…) › Jeu ;
+  2. sinon l'application d'où vient principalement le son, même en arrière-plan (AirPlay2Win ou
+     Spotify › Musique, VLC › Film…), puis l'application connue au premier plan ;
+  3. sinon d'après le son lui-même (dialogues, son multicanal, impacts…), avec quelques
      secondes de recul pour ne pas changer sans arrêt.
   Si une application est prise à tort pour un jeu, le bouton « Ne pas tenir compte de… »
   sous les préréglages la fait ignorer (liste dans *Avancé*).
